@@ -2,7 +2,7 @@
 
 > AutoMapper 的便捷扩展库，提供 Fluent API 注册、全局扩展方法和实用映射工具
 
-[.NET 8](https://dotnet.microsoft.com) &nbsp;|&nbsp; NuGet v8.2.1 &nbsp;|&nbsp; [MIT License](LICENSE)
+[.NET 10](https://dotnet.microsoft.com) &nbsp;|&nbsp; NuGet v10.0.0 &nbsp;|&nbsp; [MIT License](LICENSE)
 
 ---
 
@@ -322,6 +322,7 @@ public class UserProfile : AutoMapperProfile
 
 | 版本 | 日期 | 更新内容 |
 |------|------|----------|
+| **10.0.0** | 2026-12 | 升级至 .NET 10；移除 .NET 10 已自带的 Hosting.Abstractions 显式包引用 |
 | **8.2.0** | 2026-05 | 新增 ForMember Builder 支持、ToMerge、UpdateFrom、ToMapPageList、ProjectTo、配置验证、实用脱敏方法；升级 AutoMapper 15.1.3；修复多个 bug |
 | **8.1.1** | 2025 | AutoMapper 15.x 迁移 |
 | **8.1.0** | — | 初始版本 |
