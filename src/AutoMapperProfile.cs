@@ -1,5 +1,7 @@
 ﻿using AutoMapper;
-using System.Text;
+using System.ComponentModel;
+using System.Globalization;
+using System.Reflection;
 
 namespace Lycoris.AutoMapper.Extensions
 {
@@ -35,19 +37,19 @@ namespace Lycoris.AutoMapper.Extensions
             }
             else if (bytes < 1024 * 1024)
             {
-                return $"{(double)bytes / 1024:F2} KB"; // 小于 1 MB，返回 KB
+                return FormattableString.Invariant($"{(double)bytes.Value / 1024:F2} KB"); // 小于 1 MB，返回 KB
             }
             else if (bytes < 1024 * 1024 * 1024)
             {
-                return $"{(double)bytes / (1024 * 1024):F2} MB"; // 小于 1 GB，返回 MB
+                return FormattableString.Invariant($"{(double)bytes.Value / (1024 * 1024):F2} MB"); // 小于 1 GB，返回 MB
             }
             else if (bytes < 1024L * 1024 * 1024 * 1024)
             {
-                return $"{(double)bytes / (1024 * 1024 * 1024):F2} GB"; // 小于 1 TB，返回 GB
+                return FormattableString.Invariant($"{(double)bytes.Value / (1024 * 1024 * 1024):F2} GB"); // 小于 1 TB，返回 GB
             }
             else
             {
-                return $"{(double)bytes / (1024L * 1024 * 1024 * 1024):F2} TB"; // 大于等于 1 TB，返回 TB
+                return FormattableString.Invariant($"{(double)bytes.Value / (1024L * 1024 * 1024 * 1024):F2} TB"); // 大于等于 1 TB，返回 TB
             }
         }
 
@@ -59,13 +61,76 @@ namespace Lycoris.AutoMapper.Extensions
         /// <returns></returns>
         protected T? TryMapperEnum<T>(string? enumStr) where T : struct
         {
-            if (string.IsNullOrEmpty(enumStr))
-                return null; ;
+            if (string.IsNullOrWhiteSpace(enumStr))
+                return null;
 
-            if (Enum.TryParse<T>(enumStr, ignoreCase: true, out var result) && Enum.IsDefined(typeof(T), result))
+            if (!Enum.TryParse<T>(enumStr, ignoreCase: true, out var result))
+                return null;
+
+            if (Enum.IsDefined(typeof(T), result))
                 return result;
 
+            // Flags 枚举的组合文本由多个已定义项组成，逐项确认，避免接受未定义位。
+            if (typeof(T).IsDefined(typeof(FlagsAttribute), false))
+            {
+                var parts = enumStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length > 0)
+                {
+                    var allDefined = true;
+                    foreach (var part in parts)
+                    {
+                        if (!Enum.TryParse<T>(part, ignoreCase: true, out var partValue) || !Enum.IsDefined(typeof(T), partValue))
+                        {
+                            allDefined = false;
+                            break;
+                        }
+                    }
+
+                    if (allDefined)
+                        return result;
+                }
+            }
+
             return null;
+        }
+
+        /// <summary>
+        /// 将字符串解析为可空的值类型，空白字符串或解析失败时返回 null
+        /// </summary>
+        /// <typeparam name="T">实现 IParsable&lt;T&gt; 的值类型</typeparam>
+        /// <param name="value">待解析的字符串</param>
+        /// <param name="provider">格式提供程序，默认使用 InvariantCulture</param>
+        /// <returns>解析成功时返回对应值，否则返回 null</returns>
+        protected T? TryMapperValue<T>(string? value, IFormatProvider? provider = null) where T : struct, IParsable<T>
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            return T.TryParse(value.Trim(), provider ?? CultureInfo.InvariantCulture, out var result)
+                ? result
+                : null;
+        }
+
+        /// <summary>
+        /// 读取枚举项上的 DescriptionAttribute 文本，未标记时回退为枚举名；Flags 组合值逐项读取
+        /// </summary>
+        /// <typeparam name="TEnum">枚举类型</typeparam>
+        /// <param name="value">枚举值，null 返回 null</param>
+        /// <returns>描述文本，或输入为 null 时返回 null</returns>
+        protected string? EnumToDescription<TEnum>(TEnum? value) where TEnum : struct, Enum
+        {
+            if (value is null)
+                return null;
+
+            var enumType = typeof(TEnum);
+            var names = value.Value.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (int i = 0; i < names.Length; i++)
+            {
+                var field = enumType.GetField(names[i]);
+                names[i] = field?.GetCustomAttribute<DescriptionAttribute>()?.Description ?? names[i];
+            }
+
+            return string.Join(", ", names);
         }
 
         /// <summary>
@@ -115,6 +180,9 @@ namespace Lycoris.AutoMapper.Extensions
                 return prefix + "****" + suffix;
             }
 
+            if (info.Length == 1)
+                return "****";
+
             if (basedOnLeft)
             {
                 var prefix = subLength > 0 ? info[..subLength] : info[..1];
@@ -140,44 +208,33 @@ namespace Lycoris.AutoMapper.Extensions
             if (string.IsNullOrEmpty(info))
                 return "";
 
-            var sbText = new StringBuilder();
+            if (left < 0)
+                throw new ArgumentOutOfRangeException(nameof(left), "左边保留字符数不能为负数。");
+
+            if (right < 0)
+                throw new ArgumentOutOfRangeException(nameof(right), "右边保留字符数不能为负数。");
+
             int hiddenCharCount = info.Length - left - right;
             if (hiddenCharCount > 0)
             {
-                string prefix = info[..left], suffix = info[^right..];
-                sbText.Append(prefix);
-                for (int i = 0; i < hiddenCharCount; i++)
-                {
-                    sbText.Append('*');
-                }
-                sbText.Append(suffix);
+                return info[..left] + new string('*', hiddenCharCount) + info[^right..];
             }
-            else
+
+            // 长度不足以同时保留两侧时，只展示 basedOnLeft 指定的一侧，并至少隐藏一个字符。
+            if (basedOnLeft)
             {
-                if (basedOnLeft)
-                {
-                    if (info.Length > left && left > 0)
-                    {
-                        sbText.Append(info[..left] + "****");
-                    }
-                    else
-                    {
-                        sbText.Append(info[..1] + "****");
-                    }
-                }
-                else
-                {
-                    if (info.Length > right && right > 0)
-                    {
-                        sbText.Append(string.Concat("****", info.AsSpan(info.Length - right)));
-                    }
-                    else
-                    {
-                        sbText.Append(string.Concat("****", info.AsSpan(info.Length - 1)));
-                    }
-                }
+                if (left <= 0)
+                    return "****";
+
+                var keepLeft = left < info.Length ? left : 1;
+                return info[..keepLeft] + "****";
             }
-            return sbText.ToString();
+
+            if (right <= 0)
+                return "****";
+
+            var keepRight = right < info.Length ? right : 1;
+            return "****" + info[^keepRight..];
         }
 
         /// <summary>
@@ -187,8 +244,11 @@ namespace Lycoris.AutoMapper.Extensions
         /// <returns></returns>
         protected string HidePhoneNumber(string? phone)
         {
-            if (string.IsNullOrEmpty(phone) || phone.Length < 7)
-                return phone ?? "";
+            if (string.IsNullOrEmpty(phone))
+                return "";
+
+            if (phone.Length <= 7)
+                return new string('*', phone.Length);
 
             return phone[..3] + "****" + phone[^4..];
         }
@@ -200,8 +260,11 @@ namespace Lycoris.AutoMapper.Extensions
         /// <returns></returns>
         protected string HideIdCard(string? idCard)
         {
-            if (string.IsNullOrEmpty(idCard) || idCard.Length < 7)
-                return idCard ?? "";
+            if (string.IsNullOrEmpty(idCard))
+                return "";
+
+            if (idCard.Length <= 7)
+                return new string('*', idCard.Length);
 
             return idCard[..3] + "****" + idCard[^4..];
         }
@@ -213,10 +276,27 @@ namespace Lycoris.AutoMapper.Extensions
         /// <returns></returns>
         protected string HideBankCard(string? bankCard)
         {
-            if (string.IsNullOrEmpty(bankCard) || bankCard.Length <= 4)
-                return bankCard ?? "";
+            if (string.IsNullOrEmpty(bankCard))
+                return "";
+
+            if (bankCard.Length <= 4)
+                return new string('*', bankCard.Length);
 
             return "**** **** **** " + bankCard[^4..];
+        }
+
+        /// <summary>
+        /// 姓名脱敏（保留首字符，其余字符替换为 *）
+        /// </summary>
+        /// <param name="name">姓名</param>
+        /// <returns>脱敏后的姓名，空白输入返回空字符串</returns>
+        protected string HideName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                return "";
+
+            var trimmed = name.Trim();
+            return trimmed.Length == 1 ? "*" : trimmed[..1] + new string('*', trimmed.Length - 1);
         }
 
         /// <summary>
@@ -234,7 +314,52 @@ namespace Lycoris.AutoMapper.Extensions
         }
 
         /// <summary>
-        /// Unix毫秒时间戳转DateTime
+        /// 空白字符串返回 null，其余字符串原样返回
+        /// </summary>
+        /// <param name="str">待判断的字符串</param>
+        /// <returns>原字符串或 null</returns>
+        protected string? NullIfWhiteSpace(string? str) => string.IsNullOrWhiteSpace(str) ? null : str;
+
+        /// <summary>
+        /// 将字符串集合拼接为单个字符串，忽略 null、空白项并去除每一项首尾空白
+        /// </summary>
+        /// <param name="values">字符串集合</param>
+        /// <param name="separator">分隔符，默认使用英文逗号</param>
+        /// <returns>拼接后的字符串，集合为 null 或没有有效项时返回空字符串</returns>
+        protected string JoinToString(IEnumerable<string?>? values, string separator = ",")
+        {
+            if (values is null)
+                return string.Empty;
+
+            var items = new List<string>();
+            foreach (var value in values)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    items.Add(value.Trim());
+            }
+
+            return string.Join(separator, items);
+        }
+
+        /// <summary>
+        /// 按分隔符拆分字符串，去除每一项首尾空白并忽略空项
+        /// </summary>
+        /// <param name="value">待拆分的字符串</param>
+        /// <param name="separators">分隔符，未传入时使用英文逗号</param>
+        /// <returns>拆分结果数组，输入为空白时返回空数组</returns>
+        protected string[] SplitToStrings(string? value, params char[] separators)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return Array.Empty<string>();
+
+            if (separators is null || separators.Length == 0)
+                separators = new[] { ',' };
+
+            return value.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        /// <summary>
+        /// Unix毫秒时间戳转本地DateTime
         /// </summary>
         /// <param name="timestamp">Unix毫秒时间戳</param>
         /// <returns></returns>
@@ -257,6 +382,80 @@ namespace Lycoris.AutoMapper.Extensions
                 return null;
 
             return new DateTimeOffset(dateTime.Value).ToUnixTimeMilliseconds();
+        }
+
+        /// <summary>
+        /// Unix毫秒时间戳转带零偏移的 DateTimeOffset
+        /// </summary>
+        /// <param name="timestamp">Unix毫秒时间戳</param>
+        /// <returns>UTC 时间的 DateTimeOffset，输入为 null 时返回 null</returns>
+        protected DateTimeOffset? UnixTimestampToDateTimeOffset(long? timestamp)
+        {
+            if (timestamp == null)
+                return null;
+
+            return DateTimeOffset.FromUnixTimeMilliseconds(timestamp.Value);
+        }
+
+        /// <summary>
+        /// DateTimeOffset 转 Unix毫秒时间戳
+        /// </summary>
+        /// <param name="dateTime">带时区偏移的时间</param>
+        /// <returns>Unix毫秒时间戳，输入为 null 时返回 null</returns>
+        protected long? DateTimeOffsetToUnixTimestamp(DateTimeOffset? dateTime)
+        {
+            if (dateTime == null)
+                return null;
+
+            return dateTime.Value.ToUnixTimeMilliseconds();
+        }
+
+        /// <summary>
+        /// Unix秒时间戳转本地DateTime
+        /// </summary>
+        /// <param name="timestamp">Unix秒时间戳</param>
+        /// <returns>本地时间的 DateTime，输入为 null 时返回 null</returns>
+        protected DateTime? UnixSecondsToDateTime(long? timestamp)
+        {
+            if (timestamp == null)
+                return null;
+
+            return DateTimeOffset.FromUnixTimeSeconds(timestamp.Value).LocalDateTime;
+        }
+
+        /// <summary>
+        /// DateTime 转 Unix秒时间戳
+        /// </summary>
+        /// <param name="dateTime">待转换的时间</param>
+        /// <returns>Unix秒时间戳，输入为 null 时返回 null</returns>
+        protected long? DateTimeToUnixSeconds(DateTime? dateTime)
+        {
+            if (dateTime == null)
+                return null;
+
+            return new DateTimeOffset(dateTime.Value).ToUnixTimeSeconds();
+        }
+
+        /// <summary>
+        /// 按指定格式输出 DateTime，使用 InvariantCulture
+        /// </summary>
+        /// <param name="dateTime">待格式化的时间，null 返回 null</param>
+        /// <param name="format">日期时间格式，默认 yyyy-MM-dd HH:mm:ss</param>
+        /// <returns>格式化后的字符串，输入为 null 时返回 null</returns>
+        protected string? FormatDateTime(DateTime? dateTime, string format = "yyyy-MM-dd HH:mm:ss")
+        {
+            return dateTime?.ToString(format, CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 按指定格式输出 DateTimeOffset，使用 InvariantCulture
+        /// </summary>
+        /// <param name="dateTime">待格式化的时间，null 返回 null</param>
+        /// <param name="format">日期时间格式，默认 yyyy-MM-dd HH:mm:ss</param>
+        /// <returns>格式化后的字符串，输入为 null 时返回 null</returns>
+        protected string? FormatDateTime(DateTimeOffset? dateTime, string format = "yyyy-MM-dd HH:mm:ss")
+        {
+            return dateTime?.ToString(format, CultureInfo.InvariantCulture);
         }
 
         /// <summary>

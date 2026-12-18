@@ -247,29 +247,51 @@ app.Run();
 
 | 方法 | 说明 | 输入 → 输出 |
 |------|------|-------------|
-| `HidePhoneNumber(string?)` | 手机号 | `13812345678` → `138****5678` |
-| `HideEmailDetails(string?, int)` | 邮箱 | `zhangsan@example.com` → `zh****@example.com` |
-| `HideIdCard(string?)` | 身份证 | `320106199001011234` → `320****1234` |
-| `HideBankCard(string?)` | 银行卡 | `6222021234567890` → `**** **** **** 7890` |
+| `HidePhoneNumber(string?)` | 手机号（保留前3后4；长度 ≤ 7 时全部隐藏） | `13812345678` → `138****5678` |
+| `HideEmailDetails(string?, int left = 3)` | 邮箱（保留本地部分前 `left` 位及完整域名） | `zhangsan@example.com`，`left: 2` → `zh******@example.com` |
+| `HideIdCard(string?)` | 身份证号（保留前3后4；长度 ≤ 7 时全部隐藏） | `320106199001011234` → `320****1234` |
+| `HideBankCard(string?)` | 银行卡号（仅保留后4位；长度 ≤ 4 时全部隐藏） | `6222021234567890` → `**** **** **** 7890` |
+| `HideName(string?)` | 姓名（保留首字符，其余替换为 `*`） | `张三` → `张*` |
 | `HideSensitiveInfo(string?, int, bool)` | 通用脱敏 | 按比例保留 |
-| `HideSensitiveInfo(string?, int, int, bool)` | 通用脱敏 | 指定保留字符数 |
+| `HideSensitiveInfo(string?, int, int, bool)` | 通用脱敏，`left`/`right` 不能为负数 | 指定保留字符数 |
 
-### 格式转换
+> 短手机号、短身份证号、短银行卡号和单字符敏感信息不会原样返回；`HideSensitiveInfo` 在长度不足时至少隐藏一个字符。
+
+### 数值、枚举与解析
 
 | 方法 | 说明 | 输入 → 输出 |
 |------|------|-------------|
 | `ConvertBytesToMegabytes(long?)` | 字节 → MB | `1048576` → `1.0` |
-| `ConvertBytesToReadableSize(long?)` | 字节 → 可读格式 | `2048576` → `"1.95 MB"` |
-| `UnixTimestampToDateTime(long?)` | Unix 毫秒 → DateTime | `1715152800000` → `2024-05-08 16:00:00` |
-| `DateTimeToUnixTimestamp(DateTime?)` | DateTime → Unix 毫秒 | 反向转换 |
-| `TryMapperEnum<T>(string?)` | 字符串 → 枚举 | `"EN"` → `TestEnum.EN` |
+| `ConvertBytesToReadableSize(long?)` | 字节 → 可读格式（使用 InvariantCulture） | `2048576` → `"1.95 MB"` |
+| `TryMapperValue<T>(string?, IFormatProvider?)` | 字符串 → 可空值类型（`int`、`decimal`、`Guid`、`DateOnly` 等实现 `IParsable<T>` 的类型） | `"42"` → `42`；解析失败 → `null` |
+| `TryMapperEnum<T>(string?)` | 字符串 → 枚举（忽略大小写，支持 `[Flags]` 组合文本） | `"active"` → `TestEnum.Active` |
+| `EnumToDescription<TEnum>(TEnum?)` | 读取枚举项的 `[Description]`，未标记时回退为枚举名；`[Flags]` 组合值逐项读取 | `Status.Active` → `"启用"` |
+
+> `TryMapperValue<T>` 默认使用 `InvariantCulture`，可通过 `provider` 指定其他区域格式；空白或解析失败返回 `null`，不会抛出异常。
+
+### 时间转换
+
+| 方法 | 说明 |
+|------|------|
+| `UnixTimestampToDateTime(long?)` | Unix 毫秒 → 本地 `DateTime`（受运行环境时区影响） |
+| `DateTimeToUnixTimestamp(DateTime?)` | `DateTime` → Unix 毫秒 |
+| `UnixTimestampToDateTimeOffset(long?)` | Unix 毫秒 → UTC `DateTimeOffset` |
+| `DateTimeOffsetToUnixTimestamp(DateTimeOffset?)` | `DateTimeOffset` → Unix 毫秒 |
+| `UnixSecondsToDateTime(long?)` | Unix 秒 → 本地 `DateTime` |
+| `DateTimeToUnixSeconds(DateTime?)` | `DateTime` → Unix 秒 |
+| `FormatDateTime(DateTime?, string)` / `FormatDateTime(DateTimeOffset?, string)` | 按指定格式输出，默认 `yyyy-MM-dd HH:mm:ss`，使用 `InvariantCulture` |
+
+> 需要明确时区语义时优先使用 `DateTimeOffset` 版本；时间转换方法在输入为 `null` 时均返回 `null`。
 
 ### 字符串处理
 
 | 方法 | 说明 |
 |------|------|
-| `TrimAndNullIfEmpty(string?)` | 裁剪空白，空串转 `null` |
-| `ChangeEmptyStringToNull(string?)` | 空字符串转 `null` |
+| `TrimAndNullIfEmpty(string?)` | 裁剪首尾空白，空串或纯空白转 `null` |
+| `ChangeEmptyStringToNull(string?)` | 仅空字符串转 `null`（不裁剪） |
+| `NullIfWhiteSpace(string?)` | 空白字符串转 `null`，其余原样返回 |
+| `JoinToString(IEnumerable<string?>?, string)` | 忽略 `null`/空白项，裁剪每项首尾空白后拼接，默认英文逗号 |
+| `SplitToStrings(string?, params char[])` | 按分隔符拆分，裁剪首尾空白并忽略空项，默认英文逗号 |
 
 ### 使用示例
 
@@ -279,13 +301,21 @@ public class UserProfile : AutoMapperProfile
     public UserProfile()
     {
         CreateMap<UserEntity, UserDto>()
+            .ForMember(d => d.Name,     o => o.MapFrom(s => HideName(s.Name)))
             .ForMember(d => d.Phone,    o => o.MapFrom(s => HidePhoneNumber(s.Phone)))
             .ForMember(d => d.Email,    o => o.MapFrom(s => HideEmailDetails(s.Email, 2)))
             .ForMember(d => d.FileSize, o => o.MapFrom(s => ConvertBytesToReadableSize(s.FileSize)))
-            .ForMember(d => d.CreatedAt, o => o.MapFrom(s => DateTimeToUnixTimestamp(s.CreatedAt)));
+            .ForMember(d => d.CreatedTime, o => o.MapFrom(s => DateTimeToUnixTimestamp(s.CreatedAt)))
+            .ForMember(d => d.StatusText, o => o.MapFrom(s => EnumToDescription(s.Status)))
+            .ForMember(d => d.Age, o => o.MapFrom(s => TryMapperValue<int>(s.Age)))
+            .ForMember(d => d.CreatedAtText, o => o.MapFrom(s => FormatDateTime(s.CreatedAt)))
+            .ForMember(d => d.TagText, o => o.MapFrom(s => JoinToString(s.TagList)))
+            .ForMember(d => d.Tags, o => o.MapFrom(s => SplitToStrings(s.TagText)));
     }
 }
 ```
+
+> 这些 helper 仅适用于内存映射；EF Core 的 `ProjectTo` 无法将自定义方法调用翻译成 SQL，数据库投影请保持简单成员映射。
 
 ---
 
@@ -322,7 +352,7 @@ public class UserProfile : AutoMapperProfile
 
 | 版本 | 日期 | 更新内容 |
 |------|------|----------|
-| **10.0.0** | 2026-12 | 升级至 .NET 10；移除 .NET 10 已自带的 Hosting.Abstractions 显式包引用 |
+| **10.0.0** | 2026-12 | 升级至 .NET 10；移除 .NET 10 已自带的 Hosting.Abstractions 显式包引用；新增通用解析、枚举描述、时间转换、字符串拆合与姓名脱敏方法；修复短敏感值脱敏边界 |
 | **8.2.0** | 2026-05 | 新增 ForMember Builder 支持、ToMerge、UpdateFrom、ToMapPageList、ProjectTo、配置验证、实用脱敏方法；升级 AutoMapper 15.1.3；修复多个 bug |
 | **8.1.1** | 2025 | AutoMapper 15.x 迁移 |
 | **8.1.0** | — | 初始版本 |
